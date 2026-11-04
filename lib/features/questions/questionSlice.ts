@@ -18,9 +18,6 @@ const questionSlice = createSlice({
     setQuestionsInStore(state, action: PayloadAction<UserQuestion[]>) {
       state.questions = action.payload;
     },
-    addQuestionToStoreBack(state, action: PayloadAction<UserQuestion>) {
-      state.questions.push(action.payload);
-    },
     addQuestionToStoreFront(state, action: PayloadAction<UserQuestion>) {
       state.questions.unshift(action.payload);
     },
@@ -51,7 +48,6 @@ const questionSlice = createSlice({
 
 export const {
   setQuestionsInStore,
-  addQuestionToStoreBack,
   addQuestionToStoreFront,
   markQuestionAsDeleting,
   removeQuestionFromStore,
@@ -61,13 +57,6 @@ export default questionSlice.reducer;
 
 export const selectQuestions = (state: { questions: QuestionState }) =>
   state.questions.questions;
-export const selectQuestionById = (
-  state: { questions: QuestionState },
-  questionId: string
-) => state.questions.questions.find((q) => q.questionId === questionId);
-export const selectBookmarkedQuestions = (state: {
-  questions: QuestionState;
-}) => state.questions.questions.filter((q) => q.bookmarked);
 export const selectIsQuestionDeleting = (
   state: { questions: QuestionState },
   questionId: string

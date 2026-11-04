@@ -9,11 +9,13 @@ import rehypeKatex from "rehype-katex";
 
 interface AnalysisCardProps {
   codeAnalysis: string;
+  error?: string;
   isAnalyzing: boolean;
 }
 
 export default function AnalysisCard({
   codeAnalysis,
+  error,
   isAnalyzing,
 }: AnalysisCardProps) {
   return (
@@ -31,6 +33,8 @@ export default function AnalysisCard({
         >
           {isAnalyzing && !codeAnalysis ? (
             <p className="text-neutral-500 text-lg">Analyzing your code...</p>
+          ) : error ? (
+            <p className="text-rose-400 text-sm">{error}</p>
           ) : (
             <div className="h-full overflow-y-auto pr-2 prose prose-invert max-w-none prose-pre:whitespace-pre-wrap prose-pre:break-words prose-code:break-words text-neutral-400">
               <Markdown

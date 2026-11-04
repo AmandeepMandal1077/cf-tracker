@@ -18,26 +18,35 @@ export async function PATCH(
       status: 400,
     });
   }
+
+  const body = await req.json().catch(() => null);
+  const bookmarked = body?.bookmarked;
+  if (typeof bookmarked !== "boolean") {
+    return new Response(
+      JSON.stringify({ error: "bookmarked must be a boolean" }),
+      { status: 400 }
+    );
+  }
+
   try {
-    const record = await prisma.userQuestions.findUnique({
+    const updated = await prisma.userQuestions.update({
       where: { userId_questionId: { userId, questionId } },
-    });
-
-    if (!record) {
-      throw new Error("Question not found");
-    }
-
-    await prisma.userQuestions.update({
-      where: { userId_questionId: { userId, questionId } },
-      data: { bookmarked: !record.bookmarked },
+      data: { bookmarked },
+      select: { bookmarked: true },
     });
     return new Response(
-      JSON.stringify({ success: true, bookmarked: !record.bookmarked }),
+      JSON.stringify({ success: true, bookmarked: updated.bookmarked }),
       { status: 200 }
     );
   } catch (err) {
+    if ((err as { code?: string }).code === "P2025") {
+      return new Response(JSON.stringify({ error: "Question not found" }), {
+        status: 404,
+      });
+    }
+    console.error("Error updating bookmark:", err);
     return new Response(
-      JSON.stringify({ error: `Error updating bookmark: ${err}` }),
+      JSON.stringify({ error: "Failed to update bookmark" }),
       { status: 500 }
     );
   }

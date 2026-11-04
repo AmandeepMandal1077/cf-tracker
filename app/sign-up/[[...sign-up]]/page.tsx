@@ -9,12 +9,14 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import Link from "next/link";
+import { Eye, EyeOff } from "lucide-react";
 
 export default function Page() {
   const { isLoaded, signUp, setActive } = useSignUp();
   const { isSignedIn } = useUser();
   const [emailAddress, setEmailAddress] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [userHandle, setUserHandle] = useState("");
   const [verifying, setVerifying] = useState(false);
   const [code, setCode] = useState("");
@@ -55,13 +57,17 @@ export default function Page() {
         strategy: "email_code",
       });
       setVerifying(true);
-    } catch (err: any) {
+    } catch (err) {
       console.error(JSON.stringify(err, null, 2));
+      const error = err as {
+        message?: string;
+        errors?: Array<{ message: string }>;
+      };
       // Handle specific errors
-      if (err.message && err.message.includes("User Handle")) {
+      if (error.message && error.message.includes("User Handle")) {
         setError("Invalid Codeforces handle. Please check and try again.");
-      } else if (err.errors && err.errors.length > 0) {
-        const errorMessage = err.errors[0].message;
+      } else if (error.errors && error.errors.length > 0) {
+        const errorMessage = error.errors[0].message;
         if (errorMessage.includes("email") && errorMessage.includes("taken")) {
           setError("This email is already registered. Please sign in instead.");
         } else if (errorMessage.includes("password")) {
@@ -101,11 +107,12 @@ export default function Page() {
         console.error("Sign-up attempt not complete:", signUpAttempt);
         setError("Verification failed. Please try again.");
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error(JSON.stringify(err, null, 2));
-      if (err.errors && err.errors.length > 0) {
+      const error = err as { errors?: Array<{ message: string }> };
+      if (error.errors && error.errors.length > 0) {
         setError(
-          err.errors[0].message ||
+          error.errors[0].message ||
             "Invalid verification code. Please try again."
         );
       } else {
@@ -212,16 +219,30 @@ export default function Page() {
           <label htmlFor="password" className="text-sm text-white/70">
             Password
           </label>
-          <Input
-            id="password"
-            type="password"
-            name="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••••"
-            className="bg-black"
-            required
-          />
+          <div className="relative">
+            <Input
+              id="password"
+              type={showPassword ? "text" : "password"}
+              name="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="bg-black pr-10"
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((visible) => !visible)}
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white"
+            >
+              {showPassword ? (
+                <EyeOff className="h-4 w-4" />
+              ) : (
+                <Eye className="h-4 w-4" />
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Clerk bot protection container */}

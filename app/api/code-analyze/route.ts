@@ -1,9 +1,29 @@
 import { auth } from "@clerk/nextjs/server";
 import { GoogleGenAI } from "@google/genai";
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY || "",
-});
+const MAX_CODE_LENGTH = 20_000;
+const MAX_QUESTION_LENGTH = 20_000;
+const DAILY_LIMIT = 20;
+
+// shortcut: per-process counter; resets on deploy and is not shared between
+// instances. Fine for a small app, replace with a shared store if it matters.
+const dailyUsage = new Map<string, { day: string; count: number }>();
+
+function overDailyLimit(userId: string) {
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = dailyUsage.get(userId);
+
+  if (!usage || usage.day !== day) {
+    dailyUsage.set(userId, { day, count: 1 });
+    return false;
+  }
+
+  if (usage.count >= DAILY_LIMIT) return true;
+
+  usage.count += 1;
+  return false;
+}
+
 export async function POST(req: Request) {
   const { userId } = await auth();
   if (!userId) {
@@ -12,13 +32,33 @@ export async function POST(req: Request) {
     });
   }
 
-  if (!ai) {
-    return new Response(JSON.stringify({ error: "AI client not configured" }), {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return new Response(JSON.stringify({ error: "AI is not configured" }), {
       status: 502,
     });
   }
 
-  const { code, question } = await req.json();
+  const body = await req.json().catch(() => null);
+  const code = body?.code;
+  const question = body?.question;
+
+  if (typeof code !== "string" || typeof question !== "string" || !code.trim()) {
+    return new Response(JSON.stringify({ error: "code and question are required" }), {
+      status: 400,
+    });
+  }
+  if (code.length > MAX_CODE_LENGTH || question.length > MAX_QUESTION_LENGTH) {
+    return new Response(JSON.stringify({ error: "Input is too large" }), {
+      status: 400,
+    });
+  }
+  if (overDailyLimit(userId)) {
+    return new Response(
+      JSON.stringify({ error: "Daily analysis limit reached" }),
+      { status: 429 },
+    );
+  }
 
   const prompt = `
 You are a concise, strict code mentor. Analyze the submitted Code **only** in direct relation to the Question provided. 
@@ -40,6 +80,8 @@ Context:
 Question: ${question}
 Code: ${code}
 `;
+
+  const ai = new GoogleGenAI({ apiKey });
 
   try {
     const stream = await ai.models.generateContentStream({
@@ -94,9 +136,9 @@ Code: ${code}
         status: 429,
       });
     }
-    return new Response(
-      JSON.stringify({ error: `Error analyzing code: ${error}` }),
-      { status: 500 }
-    );
+    console.error("Error analyzing code:", error);
+    return new Response(JSON.stringify({ error: "Failed to analyze code" }), {
+      status: 500,
+    });
   }
 }
