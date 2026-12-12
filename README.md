@@ -4,7 +4,7 @@ A sleek, minimalist Codeforces upsolving companion that helps you manage and con
 
 ## ✨ Features
 
-- **Smart Sync**: Automatically fetch all your unsolved Codeforces problems and track questions you need to upsolve — problems you couldn't solve during live contests
+- **Smart Sync**: Pull every Codeforces problem you submitted but never solved, plus the first unsolved problem after your solved ones in each of your 10 most recent rated contests — a focused upsolve queue, not a dump
 - **Full Problem View**: Open any question to see the complete problem statement with examples and constraints, all without leaving the app
 - **Integrated Code Editor**: Write solutions directly using Monaco Editor with multi-language support (note: code execution is not supported in the browser)
 - **AI Code Analysis**: Stuck on a problem? Get instant feedback on what's wrong with your code and hints on how to fix it
@@ -26,17 +26,16 @@ A sleek, minimalist Codeforces upsolving companion that helps you manage and con
    - Add your Clerk authentication keys
    - Add your Gemini API key for AI code analysis
 
-   ### Dev / Test credentials
-   - You can configure an optional test account for fast local sign-in without needing OTP or email verification (useful for development).
-   - Add the following to your `.env` (or `NEXT_PUBLIC_` variants in `example.env`) and set the password locally:
+   ### Test credentials
+   The sign-in page shows a demo account so visitors can try the app without signing up:
 
    ```
    NEXT_PUBLIC_TEST_EMAIL=mandalamandeep@gmail.com
    NEXT_PUBLIC_TEST_HANDLE=Eclipse1077
-   NEXT_PUBLIC_TEST_PASSWORD=your_local_test_password
+   NEXT_PUBLIC_TEST_PASSWORD=12345678
    ```
 
-   After setting these, the sign-in page will show a "Use test credentials" button to autofill and submit the form.
+   After setting these, the sign-in page shows a "Use test credentials" button that autofills and submits the form. These are public demo values; never reuse them for a real account.
 
 4. Set up the database:
 

@@ -3,205 +3,231 @@ import { ratelimiter } from "./rate-limiter";
 import axios from "axios";
 import prisma from "./prisma";
 
-export async function getUsrInfo() {
-  const { userId } = await auth();
-  if (!userId) {
-    throw new Error("Unauthorized");
+export type CodeforcesSubmission = {
+  creationTimeSeconds: number;
+  verdict?: string;
+  problem: {
+    contestId?: number;
+    index: string;
+    name: string;
+    rating?: number;
+    tags?: string[];
+  };
+};
+
+type ProblemsetProblem = {
+  contestId: number;
+  index: string;
+  name: string;
+  rating?: number;
+  tags?: string[];
+};
+
+export type UpSolveQuestion = {
+  questionId: string;
+  verdict: string;
+  createdAt: Date;
+  question: {
+    name: string;
+    rating: number | null;
+    tags: string[];
+    link: string;
+  };
+};
+
+const PROBLEMSET_TTL = 6 * 60 * 60 * 1000;
+let problemsetCache: { at: number; problems: ProblemsetProblem[] } | null = null;
+
+async function fetchJson(url: string) {
+  const response = await axios.get(url, { timeout: 20000 });
+  if (response.data?.status !== "OK") {
+    throw new Error(`Codeforces returned ${response.data?.status ?? "no data"}`);
   }
+  return response.data.result;
+}
+
+// shortcut: cached in process memory only; fine while the free list fits in
+// memory and a 6h stale copy is acceptable.
+async function getProblemset() {
+  if (problemsetCache && Date.now() - problemsetCache.at < PROBLEMSET_TTL) {
+    return problemsetCache.problems;
+  }
+
+  const problems: ProblemsetProblem[] = await ratelimiter.schedule(() =>
+    fetchJson("https://codeforces.com/api/problemset.problems").then(
+      (result) => result.problems,
+    ),
+  );
+
+  problemsetCache = { at: Date.now(), problems };
+  return problems;
+}
+
+async function getUserHandle() {
+  const { userId } = await auth();
+  if (!userId) throw new Error("Unauthorized");
 
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: { userHandle: true },
   });
 
-  if (!user) {
-    throw new Error("User not found");
-  }
+  if (!user?.userHandle) throw new Error("User handle not set");
+  return user.userHandle;
+}
 
-  const userHandle = user.userHandle;
-  if (!userHandle) {
-    throw new Error("User handle not set");
-  }
-  if (ratelimiter.empty()) {
-    const result = await ratelimiter.schedule(async () => {
-      try {
-        const response = await axios.get(
-          `https://codeforces.com/api/user.info?handles=${encodeURIComponent(
-            userHandle
-          )}`
-        );
+const RATING_TTL = 6 * 60 * 60 * 1000;
+const ratingCache = new Map<string, { at: number; contestIds: Set<number> }>();
 
-        if (response.data.status !== "OK") {
-          const msg = `Codeforces returned non-OK status: ${response.data.status}`;
-          console.error(msg, response.data);
-          throw new Error(msg);
-        }
-        return response.data.result[0];
-      } catch (err: any) {
-        if (err.response) {
-          console.error(
-            "Codeforces API error:",
-            err.response.status,
-            err.response.data
-          );
-          const detail =
-            err.response.data?.comment || JSON.stringify(err.response.data);
-          throw new Error(
-            `Codeforces user.info failed (${err.response.status}): ${detail}`
-          );
-        } else {
-          console.error("Error fetching user info from Codeforces:", err);
-        }
-        throw err;
-      }
-    });
+// shortcut: per-process cache; the list only changes after a rated contest.
+async function getRatedContests(handle: string) {
+  const cached = ratingCache.get(handle);
+  if (cached && Date.now() - cached.at < RATING_TTL) return cached.contestIds;
 
-    return result;
-  }
+  const rows: { contestId: number }[] = await ratelimiter.schedule(() =>
+    fetchJson(
+      `https://codeforces.com/api/user.rating?handle=${encodeURIComponent(handle)}`,
+    ),
+  );
+
+  const contestIds = new Set(rows.map((row) => row.contestId));
+  ratingCache.set(handle, { at: Date.now(), contestIds });
+  return contestIds;
 }
 
 export async function getUserSubmissions() {
-  const { userId } = await auth();
-  if (!userId) {
-    throw new Error("Unauthorized");
-  }
+  const handle = await getUserHandle();
 
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { userHandle: true },
+  return ratelimiter.schedule(async () => {
+    try {
+      return (await fetchJson(
+        `https://codeforces.com/api/user.status?handle=${encodeURIComponent(handle)}`,
+      )) as CodeforcesSubmission[];
+    } catch (err) {
+      console.error("Error fetching submissions from Codeforces:", err);
+      throw err;
+    }
   });
-
-  if (!user) {
-    throw new Error("User not found");
-  }
-
-  const userHandle = user.userHandle;
-
-  if (!userHandle) {
-    throw new Error("User handle not set");
-  }
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let faultySubs: any[] = [];
-  if (ratelimiter.empty()) {
-    faultySubs = await ratelimiter.schedule(async () => {
-      try {
-        const response = await axios.get(
-          `https://codeforces.com/api/user.status?handle=${encodeURIComponent(
-            userHandle
-          )}`
-        );
-
-        if (response.data.status !== "OK") {
-          const msg = `Codeforces returned non-OK status for user.status: ${response.data.status}`;
-          console.error(msg, response.data);
-          throw new Error(msg);
-        }
-
-        return response.data.result;
-      } catch (err: any) {
-        if (err.response) {
-          console.error(
-            "Codeforces API error (user.status):",
-            err.response.status,
-            err.response.data
-          );
-          const detail =
-            err.response.data?.comment || JSON.stringify(err.response.data);
-          throw new Error(
-            `Codeforces user.status failed (${err.response.status}): ${detail}`
-          );
-        } else {
-          console.error(
-            "Error fetching user submissions from Codeforces:",
-            err
-          );
-        }
-        throw err;
-      }
-    });
-  }
-
-  return faultySubs;
 }
 
-export async function fetchQuestionDetailsViaURL(questionUrl: string) {
+export async function fetchQuestionDetailsViaURL(questionUrl: unknown) {
   const { userId } = await auth();
-  if (!userId) {
-    throw new Error("Unauthorized");
-  }
+  if (!userId) throw new Error("Unauthorized");
+  if (typeof questionUrl !== "string") return null;
 
-  let problemId: { contestId: string; index: string };
-  const segs = questionUrl.split("/");
-  if (segs.length < 1 || segs[2] !== "codeforces.com") {
-    throw new Error("Invalid question URL");
-  }
-
-  if (segs.includes("problemset")) {
-    problemId = {
-      contestId: segs[segs.length - 2],
-      index: segs[segs.length - 1],
-    };
-  } else if (segs.includes("contest")) {
-    problemId = {
-      contestId: segs[segs.length - 3],
-      index: segs[segs.length - 1],
-    };
-  } else {
-    throw new Error("Invalid question URL");
-  }
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let questionDetails: any = {};
-  if (ratelimiter.empty()) {
-    await ratelimiter.schedule(async () => {
-      try {
-        const response = await axios.get(
-          `https://codeforces.com/api/contest.standings?contestId=${problemId.contestId}&count=1`
-        );
-
-        if (response.data.status != "OK") {
-          throw new Error("Error fetching problem info from Codeforces");
-        }
-
-        const problems = response.data.result.problems;
-        for (const problem of problems) {
-          if (problem.index === problemId.index) {
-            questionDetails = problem;
-            break;
-          }
-        }
-      } catch (err) {
-        console.error("Error fetching problem info from Codeforces:", err);
-        throw err;
-      }
-    });
-  }
-  return questionDetails;
-}
-
-export async function getQuestionDetails(questionId: string) {
-  const { userId } = await auth();
-
-  if (!userId) {
-    return new Response("Unauthorized", { status: 401 });
-  }
-
+  let pathname: string;
   try {
-    const question = await prisma.userQuestions.findUnique({
-      where: { userId_questionId: { userId, questionId } },
-      include: {
-        question: true,
+    const parsed = new URL(questionUrl);
+    if (
+      parsed.hostname !== "codeforces.com" &&
+      parsed.hostname !== "www.codeforces.com"
+    ) {
+      return null;
+    }
+    pathname = parsed.pathname;
+  } catch {
+    return null;
+  }
+
+  const match = pathname.match(
+    /\/(?:problemset\/problem|contest)\/(\d+)\/(?:problem\/)?([A-Za-z0-9]+)/,
+  );
+  if (!match) return null;
+
+  const contestId = Number(match[1]);
+  const index = match[2];
+
+  const problems = await getProblemset();
+  const problem = problems.find(
+    (p) => p.contestId === contestId && p.index === index,
+  );
+
+  return problem ?? null;
+}
+
+/**
+ * One upsolve problem per recently rated contest: the first problem after the
+ * user's solved ones, and only if the user never submitted to it.
+ */
+export async function getUpSolveQuestions(
+  submissions: CodeforcesSubmission[],
+): Promise<UpSolveQuestion[]> {
+  const attempted = new Set<string>();
+  const solved = new Set<string>();
+  const latestByContest = new Map<number, number>();
+  // Contests the user actually failed something in, not just opened.
+  const failedIn = new Set<number>();
+
+  for (const submission of submissions) {
+    const problem = submission.problem;
+    if (!problem || problem.contestId == null) continue;
+
+    const questionId = `${problem.contestId}_${problem.index}`;
+    attempted.add(questionId);
+    if (submission.verdict === "OK") solved.add(questionId);
+
+    // shortcut: gym contests are not part of problemset.problems.
+    if (problem.contestId >= 100000) continue;
+
+    if (submission.verdict !== "OK") failedIn.add(problem.contestId);
+
+    const previous = latestByContest.get(problem.contestId) ?? 0;
+    latestByContest.set(
+      problem.contestId,
+      Math.max(previous, submission.creationTimeSeconds ?? 0),
+    );
+  }
+
+  // Only contests that were rated for this user get an upsolve problem.
+  const ratedContests = await getRatedContests(await getUserHandle());
+
+  const recentContests = [...latestByContest.keys()]
+    .filter(
+      (contestId) => failedIn.has(contestId) && ratedContests.has(contestId),
+    )
+    .sort((a, b) => (latestByContest.get(b) ?? 0) - (latestByContest.get(a) ?? 0))
+    .slice(0, 10);
+
+  if (recentContests.length === 0) return [];
+
+  const wanted = new Set(recentContests);
+  const problems = await getProblemset();
+  const byContest = new Map<number, ProblemsetProblem[]>();
+
+  for (const problem of problems) {
+    if (!wanted.has(problem.contestId)) continue;
+    const list = byContest.get(problem.contestId) ?? [];
+    list.push(problem);
+    byContest.set(problem.contestId, list);
+  }
+
+  const out: UpSolveQuestion[] = [];
+  for (const contestId of recentContests) {
+    const contestProblems = (byContest.get(contestId) ?? []).sort((a, b) =>
+      a.index.localeCompare(b.index),
+    );
+
+    // Walk in order: skip solved problems, stop at the first unsolved one.
+    const next = contestProblems.find(
+      (problem) => !solved.has(`${problem.contestId}_${problem.index}`),
+    );
+    if (!next) continue; // solved the whole contest
+
+    const questionId = `${next.contestId}_${next.index}`;
+    if (attempted.has(questionId)) continue; // already tracked as a failed problem
+
+    out.push({
+      questionId,
+      verdict: "Unattempted",
+      createdAt: new Date((latestByContest.get(contestId) ?? 0) * 1000),
+      question: {
+        name: next.name,
+        rating: next.rating ?? null,
+        tags: next.tags ?? [],
+        link: `https://codeforces.com/problemset/problem/${next.contestId}/${next.index}`,
       },
     });
-
-    if (!question) {
-      return new Response("Question not found", { status: 404 });
-    }
-
-    return new Response(JSON.stringify(question), { status: 200 });
-  } catch (err) {
-    console.error("Error fetching question details:", err);
-    return new Response(`Error fetching question: ${err}`, { status: 500 });
   }
+
+  return out;
 }

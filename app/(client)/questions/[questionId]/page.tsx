@@ -2,7 +2,7 @@
 
 import { CodeforcesProblem, UserQuestion } from "@/types";
 import axios from "axios";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -13,10 +13,10 @@ import AnalysisCard from "@/components/questions/AnalysisCard";
 
 export default function QuestionPage() {
   const params = useParams();
-  const router = useRouter();
   const questionId = params.questionId;
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string>("");
   const [question, setQuestion] = useState<UserQuestion>();
   const [formattedProblemStatement, setFormattedProblemStatement] =
     useState<CodeforcesProblem>();
@@ -25,24 +25,26 @@ export default function QuestionPage() {
 
   const [userCode, setUserCode] = useState<string>("");
   const [codeAnalysis, setCodeAnalysis] = useState<string>("");
+  const [analysisError, setAnalysisError] = useState<string>("");
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
 
   const [codeLanguage, setCodeLanguage] = useState<string>("javascript");
 
   const bookmarkToggle = async () => {
     if (!question) return;
+    const next = !question.bookmarked;
     try {
       const response = await axios.patch(
-        `/api/questions/${questionId}/bookmark`
+        `/api/questions/${questionId}/bookmark`,
+        { bookmarked: next },
       );
       if (response.status !== 200) {
         throw new Error(`Failed to toggle bookmark: ${response.status}`);
       }
 
-      setQuestion((prev) => {
-        if (!prev) return prev;
-        return { ...prev, bookmarked: !prev.bookmarked };
-      });
+      setQuestion((prev) =>
+        prev ? { ...prev, bookmarked: response.data.bookmarked } : prev,
+      );
     } catch (error) {
       console.error("Error toggling bookmark:", error);
     }
@@ -64,7 +66,10 @@ export default function QuestionPage() {
       }),
     });
 
-    if (!res.ok || !res.body) throw new Error("Streaming failed");
+    if (!res.ok || !res.body) {
+      const errorBody = await res.json().catch(() => null);
+      throw new Error(errorBody?.error || `Analysis failed (${res.status})`);
+    }
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -98,15 +103,18 @@ export default function QuestionPage() {
   const handleCodeAnalysis = async (code: string) => {
     if (!question) return;
 
+    setCodeAnalysis("");
+    setAnalysisError("");
+    setIsAnalyzing(true);
     try {
-      setCodeAnalysis("");
-      setIsAnalyzing(true);
       await streamAI(code, (token) => {
         setCodeAnalysis((prev) => prev + token);
       });
-      setIsAnalyzing(false);
     } catch (error) {
       console.error("Error analyzing code:", error);
+      setAnalysisError(
+        error instanceof Error ? error.message : "Analysis failed",
+      );
     } finally {
       setIsAnalyzing(false);
     }
@@ -123,8 +131,6 @@ export default function QuestionPage() {
         if (res.status != 200) {
           throw new Error(`Error getting question details: ${questionId}`);
         }
-
-        setQuestion(res.data.question);
 
         const rawString = res.data.question.question.problemStatement;
         const problemStatement = JSON.parse(rawString);
@@ -152,8 +158,13 @@ export default function QuestionPage() {
 
         setFormattedProblemStatement(problemFormatted);
         setRawProblemStatement(problemRaw);
+        setQuestion(res.data.question);
       } catch (err) {
         console.error(`Error fetching question: ${err}`);
+        const message = axios.isAxiosError(err)
+          ? err.response?.data?.error || err.message
+          : "Failed to load question";
+        setLoadError(message);
       }
     }
     if (!questionId) return;
@@ -220,8 +231,8 @@ export default function QuestionPage() {
           <div className="flex items-center justify-center min-h-full">
             <Card className="w-full max-w-md border-white/10 bg-neutral-950 text-white shadow-none">
               <CardContent className="p-8">
-                <p className="text-neutral-400 text-lg text-center">
-                  Question not found
+                <p className="text-rose-400 text-lg text-center">
+                  {loadError || "Question not found"}
                 </p>
               </CardContent>
             </Card>
@@ -271,6 +282,7 @@ export default function QuestionPage() {
               <div className="w-full md:flex-[3] md:min-w-0">
                 <AnalysisCard
                   codeAnalysis={codeAnalysis}
+                  error={analysisError}
                   isAnalyzing={isAnalyzing}
                 />
               </div>

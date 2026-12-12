@@ -6,27 +6,13 @@ import { cn } from "@/lib/utils";
 type AppShellProps = {
   className?: string;
   children: React.ReactNode;
-  maxWidth?: "sm" | "md" | "lg" | "xl" | "2xl" | "7xl";
 };
 
 /**
  * AppShell - Unified layout wrapper for all non-auth routes
  * Extends the same visual system as AuthShell: black background, minimal styling, no effects
  */
-export function AppShell({
-  className,
-  children,
-  maxWidth = "7xl",
-}: AppShellProps) {
-  const maxWidthClasses = {
-    sm: "max-w-sm",
-    md: "max-w-md",
-    lg: "max-w-lg",
-    xl: "max-w-xl",
-    "2xl": "max-w-2xl",
-    "7xl": "max-w-7xl",
-  };
-
+export function AppShell({ className, children }: AppShellProps) {
   return (
     <div
       className={cn(

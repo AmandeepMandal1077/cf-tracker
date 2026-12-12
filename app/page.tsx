@@ -1,6 +1,5 @@
 "use client";
 
-import AppShell from "@/components/layouts/app-shell";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";

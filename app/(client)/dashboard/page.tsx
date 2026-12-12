@@ -4,7 +4,6 @@ import axios from "axios";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useUser } from "@clerk/nextjs";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ratelimiter } from "@/lib/rate-limiter";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
@@ -34,67 +33,58 @@ import {
 } from "@/lib/features/questions/questionSlice";
 import { useAppSelector } from "@/lib/hooks";
 
-async function getUserQuestions() {
-  try {
-    if (!ratelimiter.empty()) {
-      throw new Error("Rate Limited Client");
-    }
-
-    const res = await axios.get("api/user/handle");
-    if (res.status !== 200) {
-      throw new Error(`Failed to fetch user handle: ${res.status}`);
-    }
-    const { userHandle } = res.data;
-    const response = await axios.get(
-      `https://codeforces.com/api/user.status?handle=${encodeURIComponent(
-        userHandle,
-      )}`,
-    );
-
-    if (response.data.status !== "OK") {
-      const msg = `Codeforces returned non-OK status for user.status: ${response.data.status}`;
-      console.error(msg, response.data);
-      throw new Error(msg);
-    }
-
-    const questions = response.data.result;
-    await axios.post("/api/questions/add-many", {
-      questions: questions,
-    });
-    return response.data.result;
-  } catch (err) {
-    console.error(`Error fetching user questions: ${err}`);
-  }
-}
-
 const MAX_PER_PAGE_QUESTION = 9;
+
+// Page numbers to show, with "..." where the run skips.
+function pageTokens(current: number, total: number): (number | "...")[] {
+  const pages =
+    total <= 7
+      ? Array.from({ length: total }, (_, i) => i + 1)
+      : [...new Set([1, total, current - 1, current, current + 1])]
+          .filter((page) => page >= 1 && page <= total)
+          .sort((a, b) => a - b);
+
+  const tokens: (number | "...")[] = [];
+  pages.forEach((page, index) => {
+    if (index > 0 && page - pages[index - 1] > 1) tokens.push("...");
+    tokens.push(page);
+  });
+  return tokens;
+}
 
 function DashboardContent() {
   const { isLoaded, isSignedIn } = useUser();
   const dispatch = useDispatch();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const pageNumber = parseInt(searchParams.get("page") || "1", 10);
-
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [isSyncing, setIsSyncing] = useState<boolean>(false);
-  const [searchQuery, setSearchQuery] = useState<string>("");
-  const [filteredQuestions, setFilteredQuestions] = useState<typeof questions>(
-    [],
+  const pageNumber = Math.max(
+    1,
+    parseInt(searchParams.get("page") || "1", 10) || 1,
   );
-  const [totalQuestions, setTotalQuestions] = useState<number>(0);
-  const totalPages = Math.ceil(totalQuestions / MAX_PER_PAGE_QUESTION);
 
-  const [filteredTotalPages, setFilteredTotalPages] =
-    useState<number>(totalPages);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [searchInput, setSearchInput] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [totalQuestions, setTotalQuestions] = useState<number>(0);
+  const [refreshKey, setRefreshKey] = useState<number>(0);
+
+  const totalPages = Math.ceil(totalQuestions / MAX_PER_PAGE_QUESTION);
 
   const questions = useAppSelector(selectQuestions);
   const [newQuestionLink, setNewQuestionLink] = useState<string>("");
   const [isAddingQuestion, setIsAdding] = useState<boolean>(false);
 
-  const setPageNumber = (page: number) => {
-    router.push(`/dashboard?page=${page}`);
-  };
+  const setPageNumber = useCallback(
+    (page: number) => {
+      router.push(`/dashboard?page=${page}`);
+    },
+    [router],
+  );
+
+  const refresh = useCallback(() => {
+    setRefreshKey((key) => key + 1);
+  }, []);
 
   const handleQuestionRemove = useCallback(
     async (questionId: string) => {
@@ -108,15 +98,16 @@ function DashboardContent() {
 
         toast.success("Question removed successfully!");
         dispatch(removeQuestionFromStore(questionId));
-        setTotalQuestions((prev) => prev - 1);
+        setTotalQuestions((prev) => Math.max(0, prev - 1));
+        refresh();
 
         return true;
-      } catch (err) {
+      } catch {
         toast.error("Failed to remove question. Please try again.");
         throw new Error("Error removing question");
       }
     },
-    [pageNumber, dispatch],
+    [dispatch, refresh],
   );
 
   const handleQuestionAdd = useCallback(async () => {
@@ -128,114 +119,106 @@ function DashboardContent() {
         questionUrl: newQuestionLink,
       });
 
-      if (res.status !== 200) {
-        throw new Error("Error adding new question");
-      }
-
       toast.dismiss();
       toast.success("Question added successfully!");
       setNewQuestionLink("");
-      setTotalQuestions((prev) => prev + 1);
-      setPageNumber(1);
       dispatch(addQuestionToStoreFront(res.data.question));
+      setPageNumber(1);
+      refresh();
 
       return true;
     } catch (err) {
       toast.dismiss();
-      toast.error("Failed to add question. Please try again.");
-      throw new Error("Error adding new question");
+      const message = axios.isAxiosError(err)
+        ? err.response?.data?.error
+        : undefined;
+      toast.error(message || "Failed to add question. Please try again.");
+      return false;
     } finally {
       setIsAdding(false);
     }
-  }, [newQuestionLink, pageNumber, dispatch]);
+  }, [newQuestionLink, dispatch, refresh, setPageNumber]);
 
   const handleSync = useCallback(async () => {
     setIsSyncing(true);
     try {
       toast.loading("Syncing submissions...");
-      await getUserQuestions();
-      const response = await axios.get(`/api/questions/?page=${pageNumber}`);
-      if (response.status !== 200) {
-        throw new Error(
-          `Failed to fetch questions after sync: ${response.status}`,
-        );
-      }
-      dispatch(setQuestionsInStore(response.data.questions));
-      setTotalQuestions(response.data.totalQuestions);
+      await axios.post("/api/questions/add-many");
+
       setPageNumber(1);
+      refresh();
 
       toast.dismiss();
       toast.success("Synced successfully!");
     } catch (err) {
       toast.dismiss();
-      toast.error("Failed to sync. Please try again.");
+      const message = axios.isAxiosError(err)
+        ? err.response?.data?.error
+        : undefined;
+      toast.error(message || "Failed to sync. Please try again.");
       console.error("Error syncing questions:", err);
     } finally {
       setIsSyncing(false);
     }
-  }, [pageNumber, dispatch]);
+  }, [refresh, setPageNumber]);
 
-  //searchQuery
+  // Debounce typing so search does not hit the API on every keystroke.
   useEffect(() => {
-    const id = setTimeout(() => {
-      const filtered = questions.filter((q) => {
-        return (
-          q.question?.name
-            .toLowerCase()
-            .startsWith(searchQuery.toLowerCase()) || searchQuery === ""
-        );
-      });
-      setFilteredQuestions(filtered);
-      setFilteredTotalPages(Math.ceil(filtered.length / MAX_PER_PAGE_QUESTION));
-      if (searchQuery !== "") {
-        setPageNumber(1);
-      }
-    }, 300);
+    const id = setTimeout(() => setSearchQuery(searchInput.trim()), 300);
     return () => clearTimeout(id);
-  }, [searchQuery, questions]);
+  }, [searchInput]);
+
+  // A new search starts from the first page.
+  useEffect(() => {
+    if (searchQuery === "") return;
+    router.replace("/dashboard?page=1");
+  }, [searchQuery, router]);
 
   // Only run API calls after Clerk user state is loaded and user is signed in
   useEffect(() => {
+    if (!isLoaded || !isSignedIn) return;
+
     setIsLoading(true);
-    if (!isLoaded) return;
-    if (!isSignedIn) {
-      console.warn("User not signed in — skipping question fetch/add.");
-      return;
-    }
-    async function fetchQuestions() {
-      // setIsLoading(true);
-      try {
-        //fetch all questions of current page
-        const response = await axios.get(`/api/questions/?page=${pageNumber}`);
-        if (response.status !== 200) {
-          throw new Error(`Failed to fetch questions: ${response.status}`);
-        }
-        // setQuestions(response.data.questions);
+    let cancelled = false;
+
+    axios
+      .get(
+        `/api/questions/?page=${pageNumber}&q=${encodeURIComponent(searchQuery)}`,
+      )
+      .then((response) => {
+        if (cancelled) return;
         dispatch(setQuestionsInStore(response.data.questions));
         setTotalQuestions(response.data.totalQuestions);
-      } catch (error) {
+      })
+      .catch((error) => {
         console.error("Error fetching questions:", error);
-      }
-    }
-    const run = async () => {
-      try {
-        // await getUserQuestions();
-        await fetchQuestions();
-      } catch (err) {
-        console.warn("Error fetching questions:", err);
-      } finally {
-        setIsLoading(false);
-      }
-    };
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
 
-    run();
-  }, [isLoaded, isSignedIn, pageNumber]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoaded, isSignedIn, pageNumber, searchQuery, refreshKey, dispatch]);
+
+  // A hand-edited or stale page number should not leave the user on a blank page.
+  useEffect(() => {
+    if (!isLoading && totalPages > 0 && pageNumber > totalPages) {
+      router.replace(`/dashboard?page=${totalPages}`);
+    }
+  }, [isLoading, totalPages, pageNumber, router]);
 
   const bookmarkToggle = async (questionId: string) => {
+    const current = questions.find((q) => q.questionId === questionId);
+    if (!current) return;
+
+    const next = !current.bookmarked;
     dispatch(toggleBookmarkInQuestion(questionId));
     try {
       const response = await axios.patch(
         `api/questions/${questionId}/bookmark`,
+        { bookmarked: next },
       );
       if (response.status !== 200) {
         throw new Error(`Failed to toggle bookmark: ${response.status}`);
@@ -246,34 +229,6 @@ function DashboardContent() {
       console.error("Error toggling bookmark:", error);
     }
   };
-  if (isLoading) {
-    return (
-      <AppShell>
-        <div className="space-y-8">
-          <div className="space-y-2">
-            <Skeleton className="h-10 w-64 bg-white/5 rounded-lg" />
-            <Skeleton className="h-6 w-96 bg-white/5 rounded-lg" />
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {[...Array(9)].map((_, i) => (
-              <Card
-                key={i}
-                className="border-white/10 bg-neutral-950 text-white shadow-none"
-              >
-                <CardHeader>
-                  <Skeleton className="h-6 w-3/4 bg-white/10 rounded-lg" />
-                  <Skeleton className="h-4 w-1/2 bg-white/10 rounded-lg" />
-                </CardHeader>
-                <CardContent>
-                  <Skeleton className="h-20 w-full bg-white/10 rounded-lg" />
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        </div>
-      </AppShell>
-    );
-  }
 
   return (
     <AppShell>
@@ -310,8 +265,8 @@ function DashboardContent() {
                 <Input
                   type="text"
                   placeholder="Search questions..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
                   className="pl-10 w-full"
                 />
               </div>
@@ -346,203 +301,108 @@ function DashboardContent() {
             </div>
           </div>
           <p className="text-neutral-400">
-            Track your progress across {questions.length} problems
+            Track your progress across {totalQuestions} problems
           </p>
         </div>
 
         {/* Questions Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredQuestions
-            .slice(
-              (pageNumber - 1) * MAX_PER_PAGE_QUESTION,
-              pageNumber * MAX_PER_PAGE_QUESTION,
-            )
-            .map((q) => (
-              <QuestionCard
-                key={q.question?.id}
-                question={q}
-                onBookmarkToggle={bookmarkToggle}
-                onRemove={handleQuestionRemove}
-              />
-            ))}
+          {isLoading && questions.length === 0
+            ? [...Array(9)].map((_, i) => (
+                <Card
+                  key={i}
+                  className="border-white/10 bg-neutral-950 text-white shadow-none"
+                >
+                  <CardHeader>
+                    <Skeleton className="h-6 w-3/4 bg-white/10 rounded-lg" />
+                    <Skeleton className="h-4 w-1/2 bg-white/10 rounded-lg" />
+                  </CardHeader>
+                  <CardContent>
+                    <Skeleton className="h-20 w-full bg-white/10 rounded-lg" />
+                  </CardContent>
+                </Card>
+              ))
+            : questions.map((q) => (
+                <QuestionCard
+                  key={q.questionId}
+                  question={q}
+                  onBookmarkToggle={bookmarkToggle}
+                  onRemove={handleQuestionRemove}
+                />
+              ))}
         </div>
 
-        {/* No filtered results */}
-        {filteredQuestions.length === 0 && questions.length > 0 && (
-          <div className="flex flex-col items-center justify-center py-24 space-y-6">
-            <p className="text-neutral-400 text-xl">No questions found</p>
-            <p className="text-neutral-500 text-sm">
-              Try adjusting your search filters
-            </p>
-          </div>
-        )}
-
         {/* pagination */}
-        {filteredTotalPages <= 5 ? (
-          <div>
-            <Pagination>
-              <PaginationContent>
-                {/* previous page */}
-                {pageNumber > 1 && (
-                  <PaginationItem>
-                    <PaginationPrevious
-                      href="#"
-                      onClick={() => setPageNumber(pageNumber - 1)}
-                    ></PaginationPrevious>
-                  </PaginationItem>
-                )}
-                {Array.from(
-                  { length: filteredTotalPages },
-                  (_, i) => i + 1,
-                ).map((i) => (
-                  <PaginationItem key={i}>
-                    <PaginationLink href="#" onClick={() => setPageNumber(i)}>
-                      {i}
-                    </PaginationLink>
-                  </PaginationItem>
-                ))}
-                {/* next page */}
-                {pageNumber < filteredTotalPages && (
-                  <PaginationItem>
-                    <PaginationNext
-                      // href="#"
-                      className="cursor-pointer"
-                      onClick={() =>
-                        setPageNumber(
-                          Math.min(filteredTotalPages, pageNumber + 1),
-                        )
-                      }
-                    />
-                  </PaginationItem>
-                )}
-              </PaginationContent>
-            </Pagination>
-          </div>
-        ) : (
-          <div>
-            <Pagination>
-              <PaginationContent>
-                {/* previous page */}
-                {pageNumber > 1 && (
-                  <PaginationItem>
-                    <PaginationPrevious
-                      href="#"
-                      onClick={() => setPageNumber(pageNumber - 1)}
-                    ></PaginationPrevious>
-                  </PaginationItem>
-                )}
-                {/* 1st page */}
+        {totalPages > 0 && (
+          <Pagination>
+            <PaginationContent>
+              {pageNumber > 1 && (
                 <PaginationItem>
-                  <PaginationLink href="#" onClick={() => setPageNumber(1)}>
-                    1
-                  </PaginationLink>
+                  <PaginationPrevious
+                    href="#"
+                    onClick={() => setPageNumber(pageNumber - 1)}
+                  />
                 </PaginationItem>
-
-                {pageNumber > 3 ? (
-                  <PaginationItem>
+              )}
+              {pageTokens(pageNumber, totalPages).map((token, index) =>
+                token === "..." ? (
+                  <PaginationItem key={`gap-${index}`}>
                     <PaginationEllipsis />
                   </PaginationItem>
                 ) : (
-                  <PaginationItem>
-                    <PaginationLink href="#" onClick={() => setPageNumber(2)}>
-                      2
-                    </PaginationLink>
-                  </PaginationItem>
-                )}
-
-                <PaginationItem>
-                  <PaginationLink
-                    href="#"
-                    onClick={() =>
-                      setPageNumber(
-                        Math.min(
-                          filteredTotalPages - 3,
-                          Math.max(3, pageNumber),
-                        ),
-                      )
-                    }
-                  >
-                    {Math.min(filteredTotalPages - 3, Math.max(3, pageNumber))}
-                  </PaginationLink>
-                </PaginationItem>
-
-                <PaginationItem>
-                  <PaginationLink
-                    href="#"
-                    onClick={() =>
-                      setPageNumber(
-                        Math.min(
-                          filteredTotalPages - 2,
-                          Math.max(4, pageNumber + 1),
-                        ),
-                      )
-                    }
-                  >
-                    {Math.min(
-                      filteredTotalPages - 2,
-                      Math.max(4, pageNumber + 1),
-                    )}
-                  </PaginationLink>
-                </PaginationItem>
-
-                {pageNumber < filteredTotalPages - 2 ? (
-                  <PaginationItem>
-                    <PaginationEllipsis />
-                  </PaginationItem>
-                ) : (
-                  <PaginationItem>
+                  <PaginationItem key={token}>
                     <PaginationLink
                       href="#"
-                      onClick={() => setPageNumber(filteredTotalPages - 1)}
+                      isActive={token === pageNumber}
+                      onClick={() => setPageNumber(token)}
                     >
-                      {filteredTotalPages - 1}
+                      {token}
                     </PaginationLink>
                   </PaginationItem>
-                )}
+                ),
+              )}
+              {pageNumber < totalPages && (
                 <PaginationItem>
-                  <PaginationLink
-                    href="#"
-                    onClick={() => setPageNumber(filteredTotalPages)}
-                  >
-                    {filteredTotalPages}
-                  </PaginationLink>
+                  <PaginationNext
+                    className="cursor-pointer"
+                    onClick={() => setPageNumber(pageNumber + 1)}
+                  />
                 </PaginationItem>
-                {/* next page */}
-                {pageNumber < filteredTotalPages && (
-                  <PaginationItem>
-                    <PaginationNext
-                      // href="#"
-                      className="cursor-pointer"
-                      onClick={() =>
-                        setPageNumber(
-                          Math.min(filteredTotalPages, pageNumber + 1),
-                        )
-                      }
-                    />
-                  </PaginationItem>
-                )}
-              </PaginationContent>
-            </Pagination>
-          </div>
+              )}
+            </PaginationContent>
+          </Pagination>
         )}
 
         {/* Empty State */}
-        {questions.length === 0 && (
+        {!isLoading && questions.length === 0 && (
           <div className="flex flex-col items-center justify-center py-24 space-y-6">
-            <p className="text-neutral-400 text-xl">No questions found</p>
-            <div className="flex flex-col items-center gap-3">
-              <Button
-                onClick={handleSync}
-                disabled={isSyncing}
-                className="bg-white hover:bg-white/80 text-black px-8 py-6 text-lg"
-              >
-                <RefreshCcw className="h-5 w-5 mr-2" />
-                Sync Now
-              </Button>
-              <p className="text-neutral-500 text-sm">
-                Try Syncing to see new Questions
-              </p>
-            </div>
+            {searchQuery ? (
+              <>
+                <p className="text-neutral-400 text-xl">
+                  No questions match &quot;{searchQuery}&quot;
+                </p>
+                <p className="text-neutral-500 text-sm">
+                  Try a different search.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-neutral-400 text-xl">No questions found</p>
+                <div className="flex flex-col items-center gap-3">
+                  <Button
+                    onClick={handleSync}
+                    disabled={isSyncing}
+                    className="bg-white hover:bg-white/80 text-black px-8 py-6 text-lg"
+                  >
+                    <RefreshCcw className="h-5 w-5 mr-2" />
+                    Sync Now
+                  </Button>
+                  <p className="text-neutral-500 text-sm">
+                    Try syncing to see new questions
+                  </p>
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>

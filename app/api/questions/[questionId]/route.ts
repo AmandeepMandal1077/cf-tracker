@@ -2,9 +2,6 @@ import prisma from "@/lib/prisma";
 import { getQuestionInfo } from "@/utils/codeforces-scraper";
 import { auth } from "@clerk/nextjs/server";
 
-export const runtime = "nodejs";
-export const maxDuration = 60;
-
 export async function GET(
   req: Request,
   { params }: { params: Promise<{ questionId: string }> },
@@ -23,7 +20,6 @@ export async function GET(
     "/",
   )}`;
 
-  // Need optimization
   try {
     let question = await prisma.userQuestions.findUnique({
       where: { userId_questionId: { userId, questionId } },
@@ -38,16 +34,18 @@ export async function GET(
       });
     }
 
-    if (!question?.question.problemStatement) {
-      let problemDetails: any;
+    if (!question.question.problemStatement) {
+      let problemDetails;
       try {
         problemDetails = await getQuestionInfo(url);
       } catch (err) {
+        console.error(`Could not load problem statement for ${questionId}:`, err);
         return new Response(
-          JSON.stringify({ error: `Error scraping question: ${err}` }),
-          { status: 500 },
+          JSON.stringify({ error: "Could not load the problem statement" }),
+          { status: 502 },
         );
       }
+
       await prisma.questionBank.update({
         where: { id: questionId },
         data: {
@@ -65,9 +63,9 @@ export async function GET(
 
     return new Response(JSON.stringify({ question }), { status: 200 });
   } catch (err) {
-    return new Response(
-      JSON.stringify({ error: `Error fetching question: ${err}` }),
-      { status: 500 },
-    );
+    console.error(`Error fetching question ${questionId}:`, err);
+    return new Response(JSON.stringify({ error: "Failed to fetch question" }), {
+      status: 500,
+    });
   }
 }

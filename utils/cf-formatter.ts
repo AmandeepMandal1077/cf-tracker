@@ -1,34 +1,45 @@
 import katex from "katex";
-// const escapeHtml = (value: string) => value;
-// .replace(/&/g, "&amp;")
-// .replace(/</g, "&lt;")
-// .replace(/>/g, "&gt;")
-// .replace(/"/g, "&quot;")
-// .replace(/'/g, "&#39;");
 
-function escapeKatexSpecialSymbol(text: string) {
-  text = text
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&amp;", "&");
-  return text.replace(/\$\$\$(.*?)\$\$\$/g, (_match, content) => {
-    const escapedContent = content.replace(/[#$~]/g, (char: string) => {
-      return `\\${char}`;
-    });
+const escapeHtml = (value: string) =>
+  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-    return `$$$${escapedContent}$$$`;
-  });
+const escapeWithBreaks = (value: string) =>
+  escapeHtml(value).replace(/\n/g, "<br/>");
+
+/**
+ * Luogu uses $...$ / $$...$$ while Codeforces uses $$$...$$$.
+ * Normalise everything to the $$$ form the formatter understands.
+ */
+export function normalizeMath(text: string) {
+  if (!text.includes("$") || text.includes("$$$")) return text;
+
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== "$") {
+      out += text[i];
+      i += 1;
+      continue;
+    }
+
+    const delim = text[i + 1] === "$" ? "$$" : "$";
+    const end = text.indexOf(delim, i + delim.length);
+    if (end === -1) {
+      out += text.slice(i);
+      break;
+    }
+
+    const content = text.slice(i + delim.length, end);
+    out += "$$$" + content + "$$$";
+    i = end + delim.length;
+  }
+  return out;
 }
-const escapeWithBreaks = (value: string) => value.replace(/\n/g, "<br/>");
 
 export function codeforcesDescriptionFormat(rawString: string) {
   let cursor = 0;
   let body = "";
   const MATH_DELIM = "$$$";
-  const MULTILINE_MATH_DELIM = "$$$$$$";
-
-  rawString = rawString.replaceAll(MULTILINE_MATH_DELIM, () => MATH_DELIM);
-  rawString = escapeKatexSpecialSymbol(rawString);
 
   while (cursor < rawString.length) {
     const start = rawString.indexOf(MATH_DELIM, cursor);
@@ -50,14 +61,16 @@ export function codeforcesDescriptionFormat(rawString: string) {
     }
 
     const mathContent = rawString.slice(start + MATH_DELIM.length, end);
-    const html = katex.renderToString(mathContent, { throwOnError: false });
-    body += html;
+    if (mathContent.trim()) {
+      body += katex.renderToString(mathContent, { throwOnError: false });
+    }
 
     cursor = end + MATH_DELIM.length;
   }
 
   return body.length ? `<span>${body}</span>` : "";
 }
+
 export function codeforcesInputFormat(rawString: string) {
   let cursor = 0;
   let body = "";
